@@ -24,6 +24,7 @@ import android.util.Log
 import android.widget.Toast
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
 
@@ -57,7 +58,8 @@ class CaptionService : Service() {
     private var captureThread: Thread? = null
     private var workerThread: Thread? = null
     @Volatile private var stopping = false
-    private val queue = LinkedBlockingQueue<FloatArray>()
+    private val finals = LinkedBlockingQueue<Chunk>()
+    private val latestPartial = AtomicReference<Chunk?>(null)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -194,27 +196,68 @@ class CaptionService : Service() {
             ui { overlay?.setStatus(if (internal) "Listening to phone audio…" else "Listening via microphone…") }
             startCapture(internal, fast)
 
+            // Language detection costs an extra encoder pass, so once the same language has been
+            // detected twice in a row we lock it in, and only re-check now and then.
+            var lockedLang: String? = null
+            var lastLang = ""
+            var streak = 0
+            var runs = 0
+            var lastFinalId = 0L
+
+            fun translateChunk(samples: FloatArray, live: Boolean): Pair<Whisper.Result, Float> {
+                val s = if (samples.size < 16000) samples.copyOf(16000 + 1600) else samples
+                val secs = s.size / 16000f
+                val reduced = min(1500, (((secs + 1f) * 50).toInt() + 63) / 64 * 64)
+                val audioCtx = if (fast || live) reduced else 0
+                val recheck = runs % 25 == 0
+                val lang = if (lockedLang != null && !recheck) lockedLang!! else "auto"
+                runs++
+                val t0 = SystemClock.elapsedRealtime()
+                val res = Whisper.run(ctx, s, threads, translate, audioCtx, lang)
+                val took = (SystemClock.elapsedRealtime() - t0) / 1000f
+                if (lang == "auto" && res.lang.isNotEmpty()) {
+                    if (res.lang == lastLang) streak++ else { streak = 1; lastLang = res.lang }
+                    lockedLang = if (streak >= 2) res.lang else if (res.lang != lockedLang) null else lockedLang
+                }
+                Log.i(TAG, "%s %.1fs audio -> %.2fs [%s/%s] %s".format(
+                    if (live) "live " else "FINAL", secs, took, lang, res.lang, res.text))
+                return res to took
+            }
+
             try {
                 while (!stopping) {
-                    var seg = queue.poll(250, TimeUnit.MILLISECONDS) ?: continue
-                    // If we've fallen behind, merge the backlog into one chunk so we catch up.
-                    while (queue.isNotEmpty() && seg.size < 16000 * 12) {
-                        val next = queue.poll() ?: break
-                        seg = seg + next
+                    val fin = finals.poll(30, TimeUnit.MILLISECONDS)
+                    if (fin != null) {
+                        // Finished sentence. If we've fallen behind, merge the backlog to catch up.
+                        var samples = fin.samples
+                        var id = fin.id
+                        while (finals.isNotEmpty() && samples.size < 16000 * 12) {
+                            val next = finals.poll() ?: break
+                            samples += next.samples
+                            id = next.id
+                        }
+                        lastFinalId = id
+                        val (res, took) = translateChunk(samples, live = false)
+                        val text = TextCleanup.clean(res.text)
+                        val lang = res.lang.ifEmpty { "?" }
+                        ui {
+                            overlay?.setStatus("%s → %s · %.1fs".format(lang, targetLabel, took))
+                            overlay?.commit(text)
+                        }
+                        continue
                     }
-                    if (seg.size < 16000) seg = seg.copyOf(16000 + 1600)  // pad short clips
 
-                    val secs = seg.size / 16000f
-                    val audioCtx = if (fast) min(1500, (((secs + 1f) * 50).toInt() + 63) / 64 * 64) else 0
-                    val t0 = SystemClock.elapsedRealtime()
-                    val res = Whisper.run(ctx, seg, threads, translate, audioCtx)
-                    val took = (SystemClock.elapsedRealtime() - t0) / 1000f
+                    // Nothing finished yet: re-translate the sentence that's still being spoken.
+                    val part = latestPartial.getAndSet(null) ?: continue
+                    if (part.id <= lastFinalId) continue
+                    val (res, took) = translateChunk(part.samples, live = true)
+                    if (finals.isNotEmpty()) continue   // the final version is about to replace it
                     val text = TextCleanup.clean(res.text)
-                    Log.i(TAG, "%.1fs audio -> %.1fs [%s] %s".format(secs, took, res.lang, res.text))
                     val lang = res.lang.ifEmpty { "?" }
+                    val id = part.id
                     ui {
-                        overlay?.setStatus("%s → %s · %.1fs".format(lang, targetLabel, took))
-                        if (text.isNotEmpty()) overlay?.addLine(text)
+                        overlay?.setStatus("%s → %s · live %.1fs".format(lang, targetLabel, took))
+                        if (text.isNotEmpty()) overlay?.setProvisional(id, text)
                     }
                 }
             } finally {
@@ -227,10 +270,17 @@ class CaptionService : Service() {
         val rec = recorder ?: return
         captureThread = Thread({
             val down = Downsampler3()
-            val segmenter = Segmenter(if (fast) 5f else 8f) { chunk ->
-                // Keep only the freshest audio if Whisper can't keep up.
-                while (queue.size >= 3) queue.poll()
-                queue.offer(chunk)
+            val segmenter = Segmenter(
+                maxSeconds = if (fast) 6f else 10f,
+                partialEveryMs = if (fast) 700 else 1000
+            ) { chunk ->
+                if (chunk.final) {
+                    // Keep only the freshest audio if Whisper can't keep up.
+                    while (finals.size >= 3) finals.poll()
+                    finals.offer(chunk)
+                } else {
+                    latestPartial.set(chunk)   // only the newest snapshot matters
+                }
             }
             val buf = ShortArray(RATE / 10)  // 100 ms
             var zeroMs = 0
@@ -280,7 +330,8 @@ class CaptionService : Service() {
         projection = null
         try { overlay?.remove() } catch (_: Exception) {}
         overlay = null
-        queue.clear()
+        finals.clear()
+        latestPartial.set(null)
         // The worker thread frees the whisper context itself when it sees `stopping`.
         running = false
         onStateChanged?.invoke()

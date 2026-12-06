@@ -50,19 +50,26 @@ class Downsampler3 {
     }
 }
 
+/** A piece of speech. [final] = the sentence is finished; otherwise it's a live snapshot. */
+class Chunk(val id: Long, val samples: FloatArray, val final: Boolean)
+
 /**
- * Simple energy-based speech segmenter working at 16 kHz.
- * Cuts the audio at pauses, or when a chunk reaches maxSeconds, and hands each chunk to [emit].
+ * Energy-based speech segmenter working at 16 kHz.
+ * While someone is talking it hands out a live snapshot of the sentence-so-far every
+ * [partialEveryMs]; when they pause (or the sentence hits maxSeconds) it hands out the final chunk.
  */
 class Segmenter(
     maxSeconds: Float,
-    private val emit: (FloatArray) -> Unit
+    partialEveryMs: Int,
+    private val emit: (Chunk) -> Unit
 ) {
     private val frame = 480                          // 30 ms
     private val maxSamples = (maxSeconds * 16000).toInt()
-    private val pauseFrames = 15                     // ~450 ms of quiet ends a sentence
+    private val pauseFrames = 12                     // ~360 ms of quiet ends a sentence
     private val minSpeechFrames = 8                  // ~240 ms of speech needed to bother
-    private val prerollFrames = 10                   // keep ~300 ms before speech starts
+    private val prerollFrames = 8                    // keep ~240 ms before speech starts
+    private val partialFrames = max(10, partialEveryMs / 30)
+    private val minPartialSamples = 16000 * 8 / 10   // don't bother before 0.8 s
 
     private var noiseFloor = 0.003f
     private val pending = FloatArray(frame)
@@ -74,6 +81,8 @@ class Segmenter(
     private var inSpeech = false
     private var silence = 0
     private var speech = 0
+    private var sincePartial = 0
+    private var segId = 0L
 
     fun push(samples: FloatArray) {
         var i = 0
@@ -102,9 +111,7 @@ class Segmenter(
             if (preroll.size > prerollFrames) preroll.removeFirst()
             if (isSpeech) {
                 inSpeech = true
-                segLen = 0
-                silence = 0
-                speech = 0
+                startSegment()
                 for (p in preroll) append(p)
                 preroll.clear()
                 speech = 1
@@ -114,6 +121,7 @@ class Segmenter(
 
         append(f)
         if (isSpeech) { silence = 0; speech++ } else silence++
+        sincePartial++
 
         if (silence >= pauseFrames) {
             if (speech >= minSpeechFrames) flush()
@@ -122,10 +130,19 @@ class Segmenter(
         } else if (segLen >= maxSamples) {
             // Long run without a pause (music, fast talker): cut here and carry on.
             if (speech >= minSpeechFrames) flush()
-            segLen = 0
-            speech = 0
-            silence = 0
+            startSegment()
+        } else if (sincePartial >= partialFrames && segLen >= minPartialSamples && speech >= minSpeechFrames) {
+            sincePartial = 0
+            emit(Chunk(segId, seg.copyOf(segLen), final = false))
         }
+    }
+
+    private fun startSegment() {
+        segId++
+        segLen = 0
+        silence = 0
+        speech = 0
+        sincePartial = 0
     }
 
     private fun append(f: FloatArray) {
@@ -135,7 +152,7 @@ class Segmenter(
     }
 
     private fun flush() {
-        emit(seg.copyOf(segLen))
+        emit(Chunk(segId, seg.copyOf(segLen), final = true))
     }
 }
 

@@ -20,8 +20,9 @@ object Whisper {
 
     data class Result(val lang: String, val text: String)
 
-    fun run(ctx: Long, samples: FloatArray, nThreads: Int, translate: Boolean, audioCtx: Int): Result {
-        val raw = nativeRun(ctx, samples, nThreads, translate, audioCtx, "auto")
+    fun run(ctx: Long, samples: FloatArray, nThreads: Int, translate: Boolean, audioCtx: Int,
+            language: String = "auto"): Result {
+        val raw = nativeRun(ctx, samples, nThreads, translate, audioCtx, language)
         val tab = raw.indexOf('\t')
         return if (tab < 0) Result("", raw.trim())
         else Result(raw.substring(0, tab), raw.substring(tab + 1).trim())

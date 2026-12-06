@@ -7000,6 +7000,10 @@ int whisper_full_with_state(
         }
     }
 
+    // LiveSubs patch: apply the reduced encoder window BEFORE language detection too,
+    // otherwise auto-detect always encodes a full 30 s window (very slow on phones).
+    state->exp_n_audio_ctx = params.audio_ctx;
+
     // auto-detect language if not specified
     if (params.language == nullptr || strlen(params.language) == 0 || strcmp(params.language, "auto") == 0 || params.detect_language) {
         std::vector<float> probs(whisper_lang_max_id() + 1, 0.0f);

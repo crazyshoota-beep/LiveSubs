@@ -164,7 +164,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(24) })
 
-        col.addView(note("\nTips: drag the caption box to move it. Tap ✕ on the box, or Stop in the notification, to end. Captions run 2–4 seconds behind the speech."))
+        col.addView(note("\nTips: drag the caption box to move it. Tap ✕ on the box, or Stop in the notification, to end. The yellow italic line is the live translation and corrects itself as they talk; it turns white once the sentence is finished."))
 
         return ScrollView(this).apply { addView(col) }
     }

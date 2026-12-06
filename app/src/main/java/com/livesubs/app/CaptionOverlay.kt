@@ -9,6 +9,10 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -30,7 +34,10 @@ class CaptionOverlay(
     private fun dp(v: Int) = (v * density).toInt()
 
     private val lines = ArrayDeque<Pair<Long, String>>()
-    private val maxLines = 3
+    private val maxLines = 2          // finished lines kept above the live line
+    private var provisional: String? = null
+    private var provisionalId = -1L
+    private var provisionalAt = 0L
     private val lineLifetimeMs = 12_000L
 
     private val status = TextView(ctx).apply {
@@ -127,6 +134,9 @@ class CaptionOverlay(
             while (lines.isNotEmpty() && now - lines.first().first > lineLifetimeMs) {
                 lines.removeFirst(); changed = true
             }
+            if (provisional != null && now - provisionalAt > 6000) {
+                provisional = null; changed = true   // stale live line (speech stopped mid-way)
+            }
             if (changed) render()
             handler.postDelayed(this, 1000)
         }
@@ -144,19 +154,44 @@ class CaptionOverlay(
 
     fun setStatus(s: String) { status.text = s }
 
-    fun addLine(text: String) {
-        if (lines.isNotEmpty() && lines.last().second == text) return  // skip exact repeats
-        lines.addLast(SystemClock.elapsedRealtime() to text)
-        while (lines.size > maxLines) lines.removeFirst()
+    /** Live, still-changing translation of the sentence currently being spoken. */
+    fun setProvisional(id: Long, text: String) {
+        if (id < provisionalId) return
+        provisionalId = id
+        provisional = text
+        provisionalAt = SystemClock.elapsedRealtime()
+        render()
+    }
+
+    /** The sentence finished: replace the live line with the final translation. */
+    fun commit(text: String) {
+        provisional = null
+        if (text.isNotEmpty() && (lines.isEmpty() || lines.last().second != text)) {
+            lines.addLast(SystemClock.elapsedRealtime() to text)
+            while (lines.size > maxLines) lines.removeFirst()
+        }
         render()
     }
 
     private fun render() {
-        if (lines.isEmpty()) {
+        val live = provisional
+        if (lines.isEmpty() && live == null) {
             caption.visibility = View.GONE
-        } else {
-            caption.visibility = View.VISIBLE
-            caption.text = lines.joinToString("\n") { it.second }
+            return
         }
+        val sb = SpannableStringBuilder()
+        for ((_, t) in lines) {
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(t)
+        }
+        if (live != null) {
+            if (sb.isNotEmpty()) sb.append('\n')
+            val st = sb.length
+            sb.append(live)
+            sb.setSpan(ForegroundColorSpan(Color.parseColor("#FFE9A8")), st, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(StyleSpan(Typeface.ITALIC), st, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        caption.visibility = View.VISIBLE
+        caption.text = sb
     }
 }
