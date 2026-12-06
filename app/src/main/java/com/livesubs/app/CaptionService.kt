@@ -107,6 +107,7 @@ class CaptionService : Service() {
         }
 
         running = true
+        Transcript.start(prefs.keepTranscript, internal, prefs.translate)
         onStateChanged?.invoke()
 
         overlay = CaptionOverlay(this, prefs) { stopSelf() }.also {
@@ -240,6 +241,7 @@ class CaptionService : Service() {
                         val (res, took) = translateChunk(samples, live = false)
                         val text = TextCleanup.clean(res.text)
                         val lang = res.lang.ifEmpty { "?" }
+                        if (text.isNotEmpty()) Transcript.add(res.lang, text)
                         ui {
                             overlay?.setStatus("%s → %s · %.1fs".format(lang, targetLabel, took))
                             overlay?.commit(text)
@@ -333,7 +335,22 @@ class CaptionService : Service() {
         finals.clear()
         latestPartial.set(null)
         // The worker thread frees the whisper context itself when it sees `stopping`.
+        val wasRunning = running
         running = false
+        if (wasRunning) {
+            Transcript.finish()
+            if (Transcript.pendingReview) {
+                // Bring the app up so the user can save or discard the transcript.
+                // (Allowed from the background because we hold "display over other apps".)
+                try {
+                    startActivity(Intent(this, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra(MainActivity.EXTRA_REVIEW, true))
+                } catch (e: Exception) {
+                    Log.w(TAG, "couldn't open app for transcript review", e)
+                }
+            }
+        }
         onStateChanged?.invoke()
         super.onDestroy()
     }

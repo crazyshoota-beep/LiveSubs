@@ -2,6 +2,7 @@ package com.livesubs.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -27,6 +28,10 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
 
+    companion object {
+        const val EXTRA_REVIEW = "review_transcript"
+    }
+
     private val REQ_PERMS = 10
     private val REQ_CAPTURE = 11
 
@@ -36,6 +41,7 @@ class MainActivity : Activity() {
     private lateinit var downloadBtn: Button
     private lateinit var progress: ProgressBar
     @Volatile private var downloading = false
+    private var transcriptDialog: AlertDialog? = null
     private var defaultColor = 0
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -44,12 +50,54 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         setContentView(buildUi())
-        CaptionService.onStateChanged = { runOnUiThread { refresh() } }
+        CaptionService.onStateChanged = { runOnUiThread { refresh(); maybeReviewTranscript() } }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        maybeReviewTranscript()
     }
 
     override fun onResume() {
         super.onResume()
         refresh()
+        maybeReviewTranscript()
+    }
+
+    // ---------------- transcript ----------------
+
+    private fun maybeReviewTranscript() {
+        if (CaptionService.running || !Transcript.pendingReview || isFinishing) return
+        if (transcriptDialog?.isShowing == true) return
+        val n = Transcript.lineCount()
+        val msg = "$n line${if (n == 1) "" else "s"}, ${Transcript.durationText()}.\n\n" +
+            Transcript.preview() + "\n\nSave it, or wipe it?"
+        transcriptDialog = AlertDialog.Builder(this)
+            .setTitle("Keep this transcript?")
+            .setMessage(msg)
+            .setCancelable(false)
+            .setPositiveButton("Save to Downloads") { _, _ ->
+                try {
+                    Transcript.saveToDownloads(this)
+                    toast("Saved to Downloads/LiveSubs/${Transcript.fileName()}")
+                    Transcript.clear()
+                } catch (e: Exception) {
+                    toast("Couldn't save: ${e.message}")
+                }
+            }
+            .setNegativeButton("Discard") { _, _ ->
+                Transcript.clear()
+                toast("Transcript wiped")
+            }
+            .setNeutralButton("Share…") { _, _ ->
+                // Keeps the transcript, so you can still save or discard it afterwards.
+                val send = Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, Transcript.fileName().removeSuffix(".txt"))
+                    .putExtra(Intent.EXTRA_TEXT, Transcript.render())
+                startActivity(Intent.createChooser(send, "Share transcript"))
+            }
+            .show()
     }
 
     override fun onDestroy() {
@@ -131,6 +179,11 @@ class MainActivity : Activity() {
             text = "Translate to English (off = show original language)"
             isChecked = prefs.translate
             setOnCheckedChangeListener { _, c -> prefs.translate = c }
+        })
+        col.addView(CheckBox(this).apply {
+            text = "Keep a transcript (asks to save or wipe when you stop)"
+            isChecked = prefs.keepTranscript
+            setOnCheckedChangeListener { _, c -> prefs.keepTranscript = c }
         })
         col.addView(CheckBox(this).apply {
             text = "Fast mode (less delay, slightly rougher)"
@@ -217,6 +270,10 @@ class MainActivity : Activity() {
     private fun onStartStop() {
         if (CaptionService.running) {
             startService(Intent(this, CaptionService::class.java).setAction(CaptionService.ACTION_STOP))
+            return
+        }
+        if (Transcript.pendingReview) {
+            maybeReviewTranscript()
             return
         }
         if (!Settings.canDrawOverlays(this)) {

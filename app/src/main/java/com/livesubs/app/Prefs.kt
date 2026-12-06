@@ -24,6 +24,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("fast", true)
         set(v) = sp.edit().putBoolean("fast", v).apply()
 
+    /** Keep finished lines so they can be saved when captions stop. */
+    var keepTranscript: Boolean
+        get() = sp.getBoolean("transcript", true)
+        set(v) = sp.edit().putBoolean("transcript", v).apply()
+
     var textSizeSp: Int
         get() = sp.getInt("textSize", 18)
         set(v) = sp.edit().putInt("textSize", v).apply()
