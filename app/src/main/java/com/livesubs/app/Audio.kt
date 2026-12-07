@@ -181,6 +181,14 @@ object TextCleanup {
     /** "pour the flour and pour the flour and pour the flour" -> "pour the flour" */
     fun collapseRepeats(text: String): String {
         val words = text.split(' ').filter { it.isNotEmpty() }.toMutableList()
+        // "optimize, optimize, optimize, optimize" -> "optimize" (a single word 3+ times in a row)
+        var j = 0
+        while (j < words.size) {
+            var run = 1
+            while (j + run < words.size && norm(words[j + run]) == norm(words[j]) && norm(words[j]).isNotEmpty()) run++
+            if (run >= 3) repeat(run - 1) { words.removeAt(j + 1) }
+            j++
+        }
         var changed = true
         while (changed) {
             changed = false
