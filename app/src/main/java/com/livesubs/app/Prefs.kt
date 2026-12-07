@@ -14,6 +14,11 @@ class Prefs(ctx: Context) {
         get() = sp.getString("source", "internal") ?: "internal"
         set(v) = sp.edit().putString("source", v).apply()
 
+    /** Whisper language code of the speech ("ru", "uk", ...) or "auto". */
+    var sourceLang: String
+        get() = sp.getString("srcLang", "auto") ?: "auto"
+        set(v) = sp.edit().putString("srcLang", v).apply()
+
     /** true = translate to English, false = transcribe in the original language */
     var translate: Boolean
         get() = sp.getBoolean("translate", true)

@@ -23,6 +23,9 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Spinner
+import android.widget.ArrayAdapter
+import android.widget.AdapterView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -173,8 +176,26 @@ class MainActivity : Activity() {
         col.addView(srcGroup)
         col.addView(note("For phone audio, choose \"Entire screen\" if asked. Nothing is recorded or saved; only the audio is used."))
 
+        // Language
+        col.addView(header("3. Language being spoken"))
+        val langs = listOf(
+            "auto" to "Auto-detect (slower to start)", "ru" to "Russian", "uk" to "Ukrainian",
+            "en" to "English", "de" to "German", "fr" to "French", "es" to "Spanish",
+            "pt" to "Portuguese", "it" to "Italian", "pl" to "Polish", "tr" to "Turkish",
+            "ar" to "Arabic", "ja" to "Japanese", "ko" to "Korean", "zh" to "Chinese"
+        )
+        col.addView(Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, langs.map { it.second })
+            setSelection(langs.indexOfFirst { it.first == prefs.sourceLang }.coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { prefs.sourceLang = langs[pos].first }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        })
+        col.addView(note("Picking the language gives faster, more accurate captions than auto-detect."))
+
         // Options
-        col.addView(header("3. Options"))
+        col.addView(header("4. Options"))
         col.addView(CheckBox(this).apply {
             text = "Translate to English (off = show original language)"
             isChecked = prefs.translate

@@ -173,6 +173,50 @@ object TextCleanup {
         if (junk.any { low.contains(it) }) return ""
         if (low == "you" || low == "you." || low == "thank you." || low == "." || low == "...") return ""
         if (t.count { it.isLetterOrDigit() } < 2) return ""
-        return t
+        return collapseRepeats(t)
+    }
+
+    private fun norm(w: String) = w.lowercase().trim { !it.isLetterOrDigit() }
+
+    /** "pour the flour and pour the flour and pour the flour" -> "pour the flour" */
+    fun collapseRepeats(text: String): String {
+        val words = text.split(' ').filter { it.isNotEmpty() }.toMutableList()
+        var changed = true
+        while (changed) {
+            changed = false
+            loop@ for (n in minOf(10, words.size / 2) downTo 2) {
+                var i = 0
+                while (i + 2 * n <= words.size) {
+                    var gap = 0
+                    if (norm(words[i + n]) == "and" && i + 2 * n + 1 <= words.size) gap = 1
+                    var same = true
+                    for (k in 0 until n) {
+                        if (norm(words[i + k]) != norm(words[i + n + gap + k])) { same = false; break }
+                    }
+                    if (!same && gap == 1) {
+                        gap = 0; same = true
+                        for (k in 0 until n) {
+                            if (norm(words[i + k]) != norm(words[i + n + k])) { same = false; break }
+                        }
+                    }
+                    if (same) {
+                        repeat(n + gap) { words.removeAt(i + n) }
+                        changed = true
+                        break@loop
+                    }
+                    i++
+                }
+            }
+        }
+        return words.joinToString(" ")
+    }
+
+    /** True if [b] is basically the same line as [a] (Whisper re-hearing the same words). */
+    fun nearDuplicate(a: String, b: String): Boolean {
+        val wa = a.split(' ').map { norm(it) }.filter { it.isNotEmpty() }.toSet()
+        val wb = b.split(' ').map { norm(it) }.filter { it.isNotEmpty() }.toSet()
+        if (wa.isEmpty() || wb.isEmpty()) return false
+        val inter = wa.intersect(wb).size.toFloat()
+        return inter / minOf(wa.size, wb.size) >= 0.8f && inter / maxOf(wa.size, wb.size) >= 0.6f
     }
 }

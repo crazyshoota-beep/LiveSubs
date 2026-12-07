@@ -43,7 +43,7 @@ JNIEXPORT jstring JNICALL
 Java_com_livesubs_app_Whisper_nativeRun(JNIEnv *env, jclass clazz, jlong ptr,
                                          jfloatArray samples, jint nThreads,
                                          jboolean translate, jint audioCtx,
-                                         jstring language) {
+                                         jstring language, jboolean careful) {
     (void) clazz;
     struct whisper_context *ctx = (struct whisper_context *) (intptr_t) ptr;
     if (!ctx) return (*env)->NewStringUTF(env, "\t");
@@ -65,7 +65,11 @@ Java_com_livesubs_app_Whisper_nativeRun(JNIEnv *env, jclass clazz, jlong ptr,
     p.suppress_blank   = true;
     p.suppress_nst     = true;
     p.temperature      = 0.0f;
-    p.temperature_inc  = 0.0f;   // no fallback re-decoding: keeps latency predictable
+    // "careful" (finished sentences): let whisper re-decode when it detects a repetition loop
+    // or a very unsure result. Live previews skip this to stay fast.
+    p.temperature_inc  = careful ? 0.2f : 0.0f;
+    p.entropy_thold    = 2.4f;
+    p.logprob_thold    = -1.0f;
     p.audio_ctx        = audioCtx;
 
     jsize n = (*env)->GetArrayLength(env, samples);
@@ -87,9 +91,23 @@ Java_com_livesubs_app_Whisper_nativeRun(JNIEnv *env, jclass clazz, jlong ptr,
             if (s) lang_code = s;
         }
         int nseg = whisper_full_n_segments(ctx);
+        whisper_token eot = whisper_token_eot(ctx);
         for (int i = 0; i < nseg; i++) {
             float nsp = whisper_full_get_segment_no_speech_prob(ctx, i);
-            if (nsp > 0.6f) continue; // probably music / silence
+            if (nsp > 0.5f) continue; // probably music / silence
+
+            // Average confidence of the real (non-special) tokens: low = guesswork on noise/music.
+            int nt = whisper_full_n_tokens(ctx, i);
+            float psum = 0.0f; int pn = 0;
+            for (int j = 0; j < nt; j++) {
+                if (whisper_full_get_token_id(ctx, i, j) >= eot) continue;
+                psum += whisper_full_get_token_p(ctx, i, j);
+                pn++;
+            }
+            if (pn > 0 && psum / pn < 0.35f) {
+                LOGI("dropped low-confidence segment (p=%.2f): %s", psum / pn, whisper_full_get_segment_text(ctx, i));
+                continue;
+            }
             const char *t = whisper_full_get_segment_text(ctx, i);
             if (!t) continue;
             size_t tl = strlen(t);

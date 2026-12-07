@@ -197,28 +197,39 @@ class CaptionService : Service() {
             ui { overlay?.setStatus(if (internal) "Listening to phone audio…" else "Listening via microphone…") }
             startCapture(internal, fast)
 
-            // Language detection costs an extra encoder pass, so once the same language has been
-            // detected twice in a row we lock it in, and only re-check now and then.
-            var lockedLang: String? = null
+            // Language: either fixed by the user, or auto-detected. Detection on short clips is
+            // unreliable, so in auto mode we detect only on finished sentences using the full
+            // 30 s encoder window (accurate but slow), and lock the language in after 3 matches.
+            val fixedLang = prefs.sourceLang.takeIf { it != "auto" }
+            var lockedLang: String? = fixedLang
             var lastLang = ""
             var streak = 0
-            var runs = 0
+            var finalsSinceCheck = 0
             var lastFinalId = 0L
+            var lastFinalText = ""
 
             fun translateChunk(samples: FloatArray, live: Boolean): Pair<Whisper.Result, Float> {
                 val s = if (samples.size < 16000) samples.copyOf(16000 + 1600) else samples
                 val secs = s.size / 16000f
                 val reduced = min(1500, (((secs + 1f) * 50).toInt() + 63) / 64 * 64)
-                val audioCtx = if (fast || live) reduced else 0
-                val recheck = runs % 25 == 0
-                val lang = if (lockedLang != null && !recheck) lockedLang!! else "auto"
-                runs++
+                var audioCtx = if (fast || live) reduced else 0
+
+                var lang = lockedLang ?: lastLang.ifEmpty { "auto" }
+                var detecting = false
+                if (fixedLang == null && !live) {
+                    finalsSinceCheck++
+                    if (lockedLang == null || finalsSinceCheck >= 40) {
+                        lang = "auto"; detecting = true; audioCtx = 0; finalsSinceCheck = 0
+                    }
+                }
+                if (live && lang == "auto") return Whisper.Result("", "") to 0f  // wait for first detection
+
                 val t0 = SystemClock.elapsedRealtime()
-                val res = Whisper.run(ctx, s, threads, translate, audioCtx, lang)
+                val res = Whisper.run(ctx, s, threads, translate, audioCtx, lang, careful = !live)
                 val took = (SystemClock.elapsedRealtime() - t0) / 1000f
-                if (lang == "auto" && res.lang.isNotEmpty()) {
+                if (detecting && res.lang.isNotEmpty()) {
                     if (res.lang == lastLang) streak++ else { streak = 1; lastLang = res.lang }
-                    lockedLang = if (streak >= 2) res.lang else if (res.lang != lockedLang) null else lockedLang
+                    lockedLang = if (streak >= 3) res.lang else null
                 }
                 Log.i(TAG, "%s %.1fs audio -> %.2fs [%s/%s] %s".format(
                     if (live) "live " else "FINAL", secs, took, lang, res.lang, res.text))
@@ -239,7 +250,9 @@ class CaptionService : Service() {
                         }
                         lastFinalId = id
                         val (res, took) = translateChunk(samples, live = false)
-                        val text = TextCleanup.clean(res.text)
+                        var text = TextCleanup.clean(res.text)
+                        if (text.isNotEmpty() && TextCleanup.nearDuplicate(lastFinalText, text)) text = ""
+                        if (text.isNotEmpty()) lastFinalText = text
                         val lang = res.lang.ifEmpty { "?" }
                         if (text.isNotEmpty()) Transcript.add(res.lang, text)
                         ui {
@@ -253,7 +266,7 @@ class CaptionService : Service() {
                     val part = latestPartial.getAndSet(null) ?: continue
                     if (part.id <= lastFinalId) continue
                     val (res, took) = translateChunk(part.samples, live = true)
-                    if (finals.isNotEmpty()) continue   // the final version is about to replace it
+                    if (took == 0f || finals.isNotEmpty()) continue   // the final version is about to replace it
                     val text = TextCleanup.clean(res.text)
                     val lang = res.lang.ifEmpty { "?" }
                     val id = part.id
